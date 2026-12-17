@@ -14,9 +14,15 @@ object AppIndex {
 
     // Spoken aliases that differ from the launcher label.
     private val aliases = mapOf(
-        "whatsapp" to listOf("whats app", "వాట్సాప్", "व्हाट्सएप", "வாட்ஸ்அப்"),
+        "whatsapp" to listOf("whats app", "whatsup", "whats up", "what's app", "వాట్సాప్", "व्हाट्सएप", "வாட்ஸ்அப்"),
         "youtube" to listOf("you tube", "యూట్యూబ్", "यूट्यूब", "யூடியூப்"),
-        "instagram" to listOf("insta", "ఇన్‌స్టాగ్రామ్", "इंस्टाग्राम"),
+        "instagram" to listOf("insta", "insta gram", "instagram app", "ఇన్‌స్టాగ్రామ్", "ఇన్స్టాగ్రామ్", "ఇన్స్టా", "इंस्टाग्राम", "इंस्टा"),
+        "facebook" to listOf("fb", "face book", "ఫేస్‌బుక్", "फेसबुक"),
+        "telegram" to listOf("టెలిగ్రామ్", "टेलीग्राम"),
+        "spotify" to listOf("స్పాటిఫై", "स्पॉटिफाई"),
+        "phonepe" to listOf("phone pe", "phonepay", "phone pay", "ఫోన్ పే", "फोनपे"),
+        "paytm" to listOf("pay tm", "पेटीएम"),
+        "snapchat" to listOf("snap", "snap chat"),
         "chrome" to listOf("browser", "క్రోమ్", "क्रोम"),
         "maps" to listOf("google maps", "map", "మ్యాప్స్", "मैप्स"),
         "phone" to listOf("dialer", "call app"),
@@ -83,6 +89,14 @@ object AppIndex {
             }
         }
         return null
+    }
+
+    /** "open Instagram" with nothing after it: the whole command is just opening that app. */
+    fun explicitOpenOnly(ctx: Context, utterance: String): App? {
+        val u = norm(utterance)
+        val clauses = u.split(" and ", " then ", " aur ", " మరియు ", " तो ", " phir ", " fir ")
+        if (clauses.size > 1) return null
+        return explicitOpen(ctx, utterance)
     }
 
     /** Exact label or alias match only (no fuzzy guessing). */

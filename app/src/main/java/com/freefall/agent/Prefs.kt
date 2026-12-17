@@ -20,6 +20,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("confirm_risky", true)
         set(v) = sp.edit().putBoolean("confirm_risky", v).apply()
 
+    /** Keep listening after each task until switched off (hands-free session). */
+    var continuous: Boolean
+        get() = sp.getBoolean("continuous", true)
+        set(v) = sp.edit().putBoolean("continuous", v).apply()
+
     var showBubble: Boolean
         get() = sp.getBoolean("bubble", true)
         set(v) = sp.edit().putBoolean("bubble", v).apply()

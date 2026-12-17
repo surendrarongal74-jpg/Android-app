@@ -95,29 +95,78 @@ class AgentService : AccessibilityService() {
 
     // ---------------------------------------------------------------- public entry points
 
-    /** Start listening; called by the bubble, the app's mic button, or the Assist gesture. */
+    /**
+     * Hands-free session. Tap 🪂 (or the app's mic) once: FreeFall listens, does the task, says the result
+     * and listens again, over and over, until you tap 🪂 again, tap End, or say "stop".
+     * v2.0 stopped listening after every task, so you had to tap again for each command.
+     */
+    @Volatile var sessionActive = false
+        private set
+    private var lastGoal = ""
+    private var lastResult = ""
+    private var hardErrors = 0
+
+    private val stopWords = listOf(
+        "stop", "stop listening", "exit", "quit", "bye", "goodbye", "that's all", "thats all", "cancel", "deactivate", "turn off",
+        "band karo", "bas", "ruko", "बंद करो", "रुको", "बस", "ఆపు", "ఆపేయి", "ఆపండి", "చాలు", "நிறுத்து", "போதும்",
+    )
+
+    private fun isStopCommand(text: String): Boolean {
+        val t = AppIndex.norm(text)
+        return stopWords.any { AppIndex.norm(it) == t }
+    }
+
+    /** Called by the bubble, the app's mic button, or the Assist gesture: starts a session, or ends it. */
     fun startVoice() {
-        if (agentJob?.isActive == true) { stopAgent(); return }
-        if (listening) { stopListening(); hideIsland(); return }
+        if (sessionActive || agentJob?.isActive == true || listening) { endSession(); return }
         vibrate()
+        sessionActive = prefs.continuous
+        hardErrors = 0
+        lastGoal = ""; lastResult = ""
+        listenForCommand()
+    }
+
+    fun endSession(message: String = "FreeFall is off") {
+        sessionActive = false
+        agentJob?.cancel()
+        stopListening()
+        setBubbleState(BubbleState.IDLE)
+        showIsland(message, "Tap 🪂 to start again", "OK") { hideIsland() }
+        scope.launch { delay(2200); if (!sessionActive && agentJob?.isActive != true && !listening) hideIsland() }
+    }
+
+    private fun listenForCommand() {
         listening = true
         setBubbleState(BubbleState.LISTENING)
-        showIsland("Listening…", "Speak your command", "Cancel") { stopListening(); hideIsland() }
+        val sub = if (sessionActive) "Say a command · say “stop” or tap End to finish" else "Speak your command"
+        val btn = if (sessionActive) "End" else "Cancel"
+        showIsland("Listening…", sub, btn) { endSession() }
+        var alternatives: List<String> = emptyList()
         listen(object : Voice.Listener {
             override fun onPartial(text: String) {
-                showIsland("“$text”", "Listening…", "Cancel") { stopListening(); hideIsland() }
+                showIsland("“$text”", "Listening…", btn) { endSession() }
             }
+            override fun onAlternatives(alts: List<String>) { alternatives = alts }
             override fun onFinal(text: String) {
                 listening = false
-                // v1 opened any app whose name appeared anywhere in the sentence. Now only "open X" does.
-                AppIndex.explicitOpen(this@AgentService, text)?.let { AppIndex.launch(this@AgentService, it) }
-                runGoal(text)
+                hardErrors = 0
+                if (isStopCommand(text)) { endSession(); return }
+                runGoal(text, alternatives)
             }
             override fun onError(message: String) {
                 listening = false
-                setBubbleState(BubbleState.IDLE)
-                showIsland(message, "Tap 🪂 to try again", "OK") { hideIsland() }
-                scope.launch { delay(2500); if (agentJob?.isActive != true && !listening) hideIsland() }
+                val silent = message == Voice.NO_SPEECH
+                if (!silent) hardErrors++
+                val retry = sessionActive && (silent || (Voice.isRetryable(message) && hardErrors <= 5))
+                if (retry) {
+                    // Nothing heard (or the recognizer was busy): just listen again. The session stays on.
+                    scope.launch { delay(if (silent) 250 else 900); if (sessionActive && agentJob?.isActive != true && !listening) listenForCommand() }
+                } else {
+                    sessionActive = false
+                    setBubbleState(BubbleState.IDLE)
+                    showIsland(message, "Tap 🪂 to try again", "OK") { hideIsland() }
+                    scope.launch { delay(2500); if (agentJob?.isActive != true && !listening) hideIsland() }
+                }
             }
         })
     }
@@ -140,17 +189,18 @@ class AgentService : AccessibilityService() {
     }
 
     /** Runs one command. A new command always replaces the old one: never two agents at once. */
-    fun runGoal(goal: String) {
+    fun runGoal(goal: String, alternatives: List<String> = emptyList()) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
         agentJob?.cancel()
         val agent = Agent(this, router, prefs)
         setBubbleState(BubbleState.RUNNING)
+        val context = if (lastGoal.isNotEmpty()) "Previous command: \"$lastGoal\" -> result: \"${lastResult.take(120)}\"" else ""
         agentJob = scope.launch {
-            showIsland("“${clean.take(80)}”", "Starting…", "Stop") { stopAgent() }
-            delay(350) // let the listening window / FreeFall's own screen get out of the way
+            showIsland("“${clean.take(80)}”", "Starting…", if (sessionActive) "End" else "Stop") { if (sessionActive) endSession() else stopAgent() }
+            delay(300) // let the listening window / FreeFall's own screen get out of the way
             val result = try {
-                agent.run(clean, ui)
+                agent.run(clean, ui, alternatives, context)
             } catch (e: CancellationException) {
                 "Stopped"
             } catch (e: LlmRouter.AllRoutesFailed) {
@@ -160,17 +210,32 @@ class AgentService : AccessibilityService() {
             }
             prefs.addRun(Prefs.Run(clean, agent.understood, result, System.currentTimeMillis(), agent.log.toList()))
             runsChanged?.invoke()
-            setBubbleState(BubbleState.IDLE)
-            showIsland(result, agent.understood.ifEmpty { clean }.take(80), "OK") { hideIsland() }
-            if (result != "Stopped") voice.speak(result)
-            delay(7000)
-            if (agentJob?.isActive != true && !listening) hideIsland()
+            lastGoal = clean; lastResult = result
+            if (result == "Stopped") return@launch
+            setBubbleState(if (sessionActive) BubbleState.LISTENING else BubbleState.IDLE)
+            showIsland(result, agent.understood.ifEmpty { clean }.take(80), if (sessionActive) "End" else "OK") {
+                if (sessionActive) endSession() else hideIsland()
+            }
+            // Wait for the spoken result to finish so FreeFall doesn't hear itself, then listen again.
+            voice.speakAndWait(result)
+            if (sessionActive) {
+                delay(250)
+                if (sessionActive && !listening) listenForCommand()
+            } else {
+                delay(6000)
+                if (agentJob?.isActive != true && !listening) hideIsland()
+            }
         }
     }
 
+    /** Stops the current task. In a session, FreeFall goes back to listening; tap End to switch off. */
     fun stopAgent() {
         agentJob?.cancel()
         stopListening()
+        if (sessionActive) {
+            scope.launch { delay(400); if (sessionActive && !listening) listenForCommand() }
+            return
+        }
         setBubbleState(BubbleState.IDLE)
         showIsland("Stopped", "Nothing else will happen", "OK") { hideIsland() }
         scope.launch { delay(2500); if (agentJob?.isActive != true && !listening) hideIsland() }
@@ -183,7 +248,8 @@ class AgentService : AccessibilityService() {
     // ---------------------------------------------------------------- UI bridge for the agent
 
     private val ui = object : Agent.Ui {
-        override fun status(title: String, text: String) = showIsland(title, text, "Stop") { stopAgent() }
+        override fun status(title: String, text: String) =
+            if (sessionActive) showIsland(title, text, "End") { endSession() } else showIsland(title, text, "Stop") { stopAgent() }
 
         override suspend fun confirmRisky(what: String): Boolean {
             vibrate()
@@ -197,8 +263,7 @@ class AgentService : AccessibilityService() {
         }
 
         override suspend fun askUser(question: String): String? {
-            voice.speak(question)
-            delay((question.length * 55L).coerceIn(600, 4000))
+            voice.speakAndWait(question)
             return withTimeoutOrNull(20_000) {
                 suspendCancellableCoroutine { cont ->
                     showIsland(question, "Listening for your answer…", "Skip") { if (cont.isActive) cont.resume(null) }
@@ -207,6 +272,7 @@ class AgentService : AccessibilityService() {
                         override fun onFinal(text: String) { if (cont.isActive) cont.resume(text) }
                         override fun onError(message: String) { if (cont.isActive) cont.resume(null) }
                     })
+                    cont.invokeOnCancellation { stopListening() }
                 }
             }
         }
@@ -394,8 +460,8 @@ class AgentService : AccessibilityService() {
         v.setTextColor(Color.WHITE)
         v.contentDescription = when (state) {
             BubbleState.IDLE -> "FreeFall: tap and speak"
-            BubbleState.LISTENING -> "FreeFall is listening. Tap to cancel"
-            BubbleState.RUNNING -> "FreeFall is working. Tap to stop"
+            BubbleState.LISTENING -> "FreeFall is listening. Tap to turn off"
+            BubbleState.RUNNING -> "FreeFall is working. Tap to turn off"
         }
         v.animate().cancel()
         v.alpha = if (state == BubbleState.IDLE) 0.92f else 1f
@@ -441,10 +507,7 @@ class AgentService : AccessibilityService() {
                         runCatching { wm.updateViewLayout(v, lp) }
                         prefs.bubbleX = lp.x; prefs.bubbleY = lp.y
                     } else if (e.action == MotionEvent.ACTION_UP) {
-                        when {
-                            agentJob?.isActive == true -> stopAgent()
-                            else -> startVoice()
-                        }
+                        startVoice() // starts a session, or ends the running one
                     }
                     true
                 }

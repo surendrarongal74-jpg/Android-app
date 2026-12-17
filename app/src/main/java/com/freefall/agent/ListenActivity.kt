@@ -31,6 +31,7 @@ class ListenActivity : Activity() {
         voice.listen(object : Voice.Listener {
             override fun onPartial(text: String) { pending?.onPartial(text) }
             override fun onLevel(rms: Float) { pending?.onLevel(rms) }
+            override fun onAlternatives(alts: List<String>) { pending?.onAlternatives(alts) }
             override fun onFinal(text: String) = deliver { it.onFinal(text) }
             override fun onError(message: String) = deliver { it.onError(message) }
         })

@@ -11,6 +11,12 @@ An open-source voice agent for Android in the spirit of OpenAI's Skydive: speak 
 | Keyless start | freellmpool (0xzr/freellmpool) catalog | Model ids taken from its Dec 2026 verified keyless list |
 | Floating button over any app, no root, no PC | Mika / Mode / Jarvis (Android agents) | Accessibility overlay bubble + status "island" |
 
+## What's new in 2.1
+- **Hands-free sessions.** Tap 🪂 once and keep talking: FreeFall does a task, says the result, and listens for the next command. It stays on until you tap 🪂 again, tap End, or say "stop" (also "bas", "ఆపు", "रुको"…). Switch off "Keep listening" in settings for one-command-per-tap.
+- **Hears you better.** Waits 1.8 s of silence before deciding you've finished (2.0 cut you off after 0.7 s), uses the recognizer's alternative transcripts, defaults to Indian English on Indian English phones, and knows more spoken app names (insta, phone pe, whats up…).
+- **Understands follow-ups.** "search cats" after "open Instagram" searches inside Instagram: the AI knows which app is on screen and what you asked last.
+- **Instant "open X".** Opening an app needs no AI, so it's ready for the next command right away.
+
 ## What's new in 2.0
 - **Understands before acting.** Your command (any language) is turned into a clear task, the app to use, steps and a "finished when" check. If it's ambiguous, FreeFall asks instead of guessing.
 - **No more loops.** One AI model drives a whole command (v1 switched models every step). Repeating the same action on the same screen is refused, a screen seen too often forces a new approach, 3 steps with no change trigger Back, and if it's still stuck it stops and says where.

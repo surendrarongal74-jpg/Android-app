@@ -74,6 +74,8 @@ class Agent(
     private val planSystem = """
 You turn a spoken phone command into a precise task for an Android phone agent.
 The command may be in any language or mixed (Telugu, Hindi, Tamil, English, Hinglish...) and may contain speech-recognition mistakes; fix obvious ones.
+The command was heard by speech recognition: if words look wrong, use the alternatives, the installed app names and common sense to find what the user most likely said (e.g. "insta gram" = Instagram, "you tube" = YouTube, "what's up" = WhatsApp when sending a message).
+If the command names no app (e.g. "search cats", "scroll down", "like this post", "go back"), it is about the APP ON SCREEN NOW; it may also continue the previous command.
 Do NOT add anything the user did not ask for. Do NOT pick a different app than the one named. Keep names, numbers and message text exactly as said.
 Reply with ONLY one JSON object, no markdown:
 {"task":"one clear English sentence of exactly what to do","app":"the app to use, or empty if none/unclear","steps":["short step", "..."],"finish_when":"what the screen shows when the task is complete","language":"ISO code of the user's language, e.g. te, hi, en","question":"ONLY if the command cannot be done without more info (e.g. which contact), ask it in the user's language; else empty","answer":"ONLY if this is a general question that needs no phone action, the answer in the user's language; else empty"}
@@ -111,16 +113,26 @@ Rules:
 
     // ------------------------------------------------------------------ run
 
-    suspend fun run(goal: String, ui: Ui): String {
+    suspend fun run(goal: String, ui: Ui, alternatives: List<String> = emptyList(), context: String = ""): String {
         log.clear()
         val started = System.currentTimeMillis()
 
-        // 1) Understand.
+        // 0) "open Instagram" needs no AI at all: open it and be ready for the next command at once.
+        AppIndex.explicitOpenOnly(service, goal)?.let { app ->
+            understood = "Open ${app.label}"
+            val cur = service.reader.read()
+            val ok = cur.pkg == app.pkg || AppIndex.launch(service, app)
+            log += if (ok) "open ${app.label}" else "open ${app.label} (failed)"
+            return if (ok) "Opened ${app.label}" else "Couldn't open ${app.label}"
+        }
+
+        // 1) Understand, knowing which app is on screen and what you asked just before.
         ui.status("“${goal.take(80)}”", "Understanding…")
-        var plan = understand(goal, "")
+        val current = service.reader.read().let { if (it.isOwnApp) "" else it.app }
+        var plan = understand(goal, "", alternatives, current, context)
         if (plan.question.isNotBlank()) {
             val answer = ui.askUser(plan.question) ?: return plan.question
-            plan = understand(goal, "${plan.question} -> $answer")
+            plan = understand(goal, "${plan.question} -> $answer", alternatives, current, context)
         }
         understood = plan.task
         log += "Understood: ${plan.task}" + if (plan.app.isNotBlank()) " (app: ${plan.app})" else ""
@@ -308,10 +320,13 @@ Rules:
         return msg
     }
 
-    private suspend fun understand(goal: String, clarification: String): Plan {
+    private suspend fun understand(goal: String, clarification: String, alternatives: List<String>, currentApp: String, context: String): Plan {
         val apps = AppIndex.all(service).map { it.label }.distinct().sorted().joinToString(", ").take(2500)
         val user = buildString {
-            append("COMMAND: ").append(goal).append('\n')
+            append("COMMAND (speech-to-text, may contain mistakes): ").append(goal).append('\n')
+            if (alternatives.isNotEmpty()) append("OTHER WAYS THE RECOGNIZER HEARD IT: ").append(alternatives.joinToString(" | ")).append('\n')
+            if (currentApp.isNotBlank()) append("APP ON SCREEN NOW: ").append(currentApp).append('\n')
+            if (context.isNotBlank()) append(context).append('\n')
             if (clarification.isNotBlank()) append("USER CLARIFIED: ").append(clarification).append('\n')
             append("INSTALLED APPS: ").append(apps)
         }

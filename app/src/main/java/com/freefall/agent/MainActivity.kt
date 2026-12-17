@@ -70,6 +70,7 @@ class MainActivity : Activity() {
     )
 
     private val examples = listOf(
+        "Open Instagram",
         "Open YouTube and search lofi music",
         "Turn on Wi-Fi",
         "Set an alarm for 6 am",
@@ -133,7 +134,7 @@ class MainActivity : Activity() {
         statusPill.text = if (ready) "● Ready" else "● Setup needed"
         statusPill.setTextColor(if (ready) green else amber)
         micBtn.alpha = if (ready) 1f else 0.45f
-        micHint.text = if (ready) "Tap and speak in any language.\nOr tap the 🪂 bubble from any app." else "Finish the 2 setup steps above to start."
+        micHint.text = if (ready) if (prefs.continuous) "Tap once and keep talking: FreeFall does each task and listens for the next.\nTap 🪂 again or say “stop” to turn it off." else "Tap and speak in any language.\nOr tap the 🪂 bubble from any app." else "Finish the 2 setup steps above to start."
     }
 
     private fun runCommand(t: String) {
@@ -144,14 +145,16 @@ class MainActivity : Activity() {
         hideKeyboard()
         cmdInput.setText("")
         moveTaskToBack(true)
-        AppIndex.explicitOpen(this, cmd)?.let { AppIndex.launch(this, it) }
         s.runGoal(cmd)
     }
 
     private fun startMic() {
         if (!AgentService.running) { openAccessibility(); return }
         if (!hasMic()) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7); return }
-        AgentService.instance?.let { moveTaskToBack(true); it.startVoice() }
+        AgentService.instance?.let { s ->
+            if (s.sessionActive) { s.endSession(); return }
+            moveTaskToBack(true); s.startVoice()
+        }
     }
 
     private fun openAccessibility() {
@@ -390,6 +393,7 @@ class MainActivity : Activity() {
         add(card(
             label("Voice & safety", 17f, ink, true),
             label("Speech language", 13f, muted), spinner,
+            switchRow("Keep listening", "After each task FreeFall listens for the next one, until you tap 🪂 or say “stop”", prefs.continuous) { prefs.continuous = it },
             switchRow("Speak results", "Reads the result out loud", prefs.speakResults) { prefs.speakResults = it },
             switchRow("Countdown before risky taps", "3 seconds to cancel send, pay, delete, call", prefs.confirmRisky) { prefs.confirmRisky = it },
             switchRow("Floating 🪂 bubble", "Start FreeFall from any app", prefs.showBubble) { prefs.showBubble = it; AgentService.instance?.setBubbleVisible(it) },
