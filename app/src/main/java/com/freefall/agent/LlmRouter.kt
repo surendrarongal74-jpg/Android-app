@@ -27,8 +27,10 @@ class LlmRouter(private val prefs: Prefs) {
         val baseUrl: String,
         val model: String,
         val keyProvider: String? = null,   // null = keyless
-        val maxTokens: Int = 220,
+        val maxTokens: Int = 400,
         val reasoning: Boolean = false,
+        /** 1 = follows instructions well, 3 = weak; weak routes are only used when better ones fail. */
+        val tier: Int = 2,
     )
 
     class AllRoutesFailed(msg: String) : Exception(msg)
@@ -49,29 +51,34 @@ class LlmRouter(private val prefs: Prefs) {
 
         /** Keyless pool, model ids as verified by the freellmpool catalog (Dec 2026). */
         val KEYLESS = listOf(
-            Route("kilo-solar", KILO, "upstage/solar-mini-4-5-free"),
-            Route("kilo-nemo-vl", KILO, "nvidia/nemotron-3.5-super-vl:free"),
-            Route("kilo-glm", KILO, "z-ai/glm-5.3:free", maxTokens = 900, reasoning = true),
-            Route("kilo-ultra", KILO, "nvidia/nemotron-3-ultra-550b-a55b:free", maxTokens = 600),
-            Route("kilo-flint", KILO, "recursive/flint-v1.1:free"),
-            Route("kilo-free", KILO, "openrouter/free", maxTokens = 600),
-            Route("ovh-llama70", OVH, "Meta-Llama-3_3-70B-Instruct"),
-            Route("ovh-qwen27", OVH, "Qwen3.6-27B", maxTokens = 700, reasoning = true),
-            Route("ovh-mistral", OVH, "Mistral-Small-3.2-24B-Instruct-2506"),
-            Route("ovh-gptoss", OVH, "gpt-oss-120b", maxTokens = 800, reasoning = true),
-            Route("llm7-fast", LLM7, "fast"),
-            Route("llm7-default", LLM7, "default"),
+            // Tier 1: large instruction-following models. v1 raced these against tiny "fast" models and
+            // took whichever answered first, so a different (often weak) model drove every step. That
+            // was the main cause of loops and of commands being misunderstood.
+            Route("ovh-llama70", OVH, "Meta-Llama-3_3-70B-Instruct", tier = 1),
+            Route("ovh-gptoss", OVH, "gpt-oss-120b", maxTokens = 1200, reasoning = true, tier = 1),
+            Route("kilo-ultra", KILO, "nvidia/nemotron-3-ultra-550b-a55b:free", maxTokens = 900, tier = 1),
+            Route("kilo-glm", KILO, "z-ai/glm-5.3:free", maxTokens = 1400, reasoning = true, tier = 1),
+            // Tier 2: decent.
+            Route("ovh-mistral", OVH, "Mistral-Small-3.2-24B-Instruct-2506", tier = 2),
+            Route("ovh-qwen27", OVH, "Qwen3.6-27B", maxTokens = 1200, reasoning = true, tier = 2),
+            Route("kilo-free", KILO, "openrouter/free", maxTokens = 900, tier = 2),
+            Route("kilo-nemo-vl", KILO, "nvidia/nemotron-3.5-super-vl:free", tier = 2),
+            Route("llm7-default", LLM7, "default", tier = 2),
+            // Tier 3: last resort only.
+            Route("kilo-solar", KILO, "upstage/solar-mini-4-5-free", tier = 3),
+            Route("kilo-flint", KILO, "recursive/flint-v1.1:free", tier = 3),
+            Route("llm7-fast", LLM7, "fast", tier = 3),
         )
 
         /** Free-tier routes that switch on when you paste a free key in Settings. */
         val KEYED = listOf(
-            Route("groq-oss120", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq", 800, true),
-            Route("groq-oss20", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq", 700, true),
-            Route("gemini-lite", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite", "gemini"),
-            Route("gemini-flash", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", "gemini", 600),
-            Route("cerebras-oss", "https://api.cerebras.ai/v1", "gpt-oss-120b", "cerebras", 800, true),
-            Route("or-gemma31", "https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free", "openrouter"),
-            Route("or-gemma26", "https://openrouter.ai/api/v1", "google/gemma-4-26b-a4b-it:free", "openrouter"),
+            Route("groq-oss120", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "groq", 1200, true, 1),
+            Route("groq-oss20", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b", "groq", 1000, true, 2),
+            Route("gemini-flash", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", "gemini", 900, false, 1),
+            Route("gemini-lite", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite", "gemini", 600, false, 1),
+            Route("cerebras-oss", "https://api.cerebras.ai/v1", "gpt-oss-120b", "cerebras", 1200, true, 1),
+            Route("or-gemma31", "https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free", "openrouter", 600, false, 2),
+            Route("or-gemma26", "https://openrouter.ai/api/v1", "google/gemma-4-26b-a4b-it:free", "openrouter", 600, false, 2),
         )
 
         val KEY_PROVIDERS = listOf(
@@ -82,37 +89,48 @@ class LlmRouter(private val prefs: Prefs) {
         )
     }
 
-    /** Healthy routes, best first: your own server, then keyed, then keyless, each ordered by learned speed x reliability. */
+    /**
+     * Healthy routes, best first: your own server, then by quality tier, then by learned speed x reliability.
+     * Quality comes before speed: a wrong fast answer costs more steps than a right slow one.
+     */
     fun routes(): List<Route> {
         val now = System.currentTimeMillis()
         val list = mutableListOf<Route>()
         if (prefs.customUrl.isNotEmpty()) {
-            list += Route("custom", prefs.customUrl.trimEnd('/'), prefs.customModel, "custom", 700)
+            list += Route("custom", prefs.customUrl.trimEnd('/'), prefs.customModel, "custom", 1000, tier = 0)
         }
         list += KEYED.filter { prefs.key(it.keyProvider!!).isNotEmpty() }
         list += KEYLESS
         return list
             .filter { (cooldownUntil[it.id] ?: 0L) < now }
-            .sortedBy { r ->
-                val bias = when {
-                    r.id == "custom" -> 0.5f
-                    r.keyProvider != null -> 0.8f
-                    else -> 1f
-                }
-                prefs.latency(r.id) / (prefs.score(r.id) + 0.05f) * bias
-            }
+            .sortedWith(compareBy<Route>({ it.tier }, { r ->
+                val keyed = if (r.keyProvider != null) 0.8f else 1f
+                prefs.latency(r.id) / (prefs.score(r.id) + 0.05f) * keyed
+            }))
     }
 
     /**
-     * Ask the pool. The best route starts at once; if it has not answered within [hedgeMs],
-     * the next route joins the race, up to [maxParallel] at a time. First valid answer wins.
+     * Ask the pool. [prefer] (the route that already handled this task) goes first so one model drives a
+     * whole task. If it hasn't answered within [hedgeMs], the next route joins, up to [maxParallel].
+     * The first valid answer wins.
      */
-    suspend fun chat(messages: JSONArray, hedgeMs: Long = 1100, maxParallel: Int = 3): Pair<String, Route> = coroutineScope {
-        val queue = ArrayDeque(routes())
-        if (queue.isEmpty()) {
+    suspend fun chat(
+        messages: JSONArray,
+        prefer: Route? = null,
+        hedgeMs: Long = 2500,
+        maxParallel: Int = 2,
+        maxTokens: Int? = null,
+    ): Pair<String, Route> = coroutineScope {
+        var ordered = routes()
+        if (ordered.isEmpty()) {
             cooldownUntil.clear()
-            queue.addAll(routes())
+            ordered = routes()
         }
+        if (prefer != null) {
+            val p = ordered.firstOrNull { it.id == prefer.id }
+            if (p != null) ordered = listOf(p) + ordered.filter { it.id != p.id }
+        }
+        val queue = ArrayDeque(ordered)
         val results = Channel<Result<Pair<String, Route>>>(Channel.UNLIMITED)
         val jobs = mutableListOf<Job>()
         var running = 0
@@ -123,7 +141,7 @@ class LlmRouter(private val prefs: Prefs) {
             running++
             jobs += launch(Dispatchers.IO) {
                 val t0 = System.currentTimeMillis()
-                val res = runCatching { call(r, messages) }
+                val res = runCatching { call(r, messages, maxTokens) }
                 val ms = System.currentTimeMillis() - t0
                 prefs.learn(r.id, ms, res.isSuccess)
                 results.send(res.map { it to r }.recoverCatching { throw Exception("${r.id}: ${it.message}") })
@@ -140,8 +158,9 @@ class LlmRouter(private val prefs: Prefs) {
                     continue
                 }
                 running--
-                next.onSuccess { return@coroutineScope it }
-                next.onFailure { errors += (it.message ?: "error") }
+                val ok = next.getOrNull()
+                if (ok != null) return@coroutineScope ok
+                errors += (next.exceptionOrNull()?.message ?: "error")
                 if (!launchNext() && running == 0) {
                     throw AllRoutesFailed("No free AI route answered. " + errors.takeLast(3).joinToString(" | "))
                 }
@@ -153,17 +172,17 @@ class LlmRouter(private val prefs: Prefs) {
         }
     }
 
-    private suspend fun call(r: Route, messages: JSONArray): String {
+    private suspend fun call(r: Route, messages: JSONArray, maxTokens: Int?): String {
         val body = JSONObject()
             .put("model", r.model)
             .put("messages", messages)
-            .put("temperature", 0)
-            .put("max_tokens", r.maxTokens)
+            .put("temperature", 0.1)
+            .put("max_tokens", maxOf(r.maxTokens, maxTokens ?: 0))
             .put("stream", false)
         val req = Request.Builder()
             .url("${r.baseUrl}/chat/completions")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .header("User-Agent", "FreeFall/1.0 (Android)")
+            .header("User-Agent", "FreeFall/2.0 (Android)")
             .apply {
                 val key = when (r.keyProvider) {
                     null -> ""

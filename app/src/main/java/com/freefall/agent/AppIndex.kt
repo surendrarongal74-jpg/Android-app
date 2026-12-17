@@ -49,20 +49,68 @@ object AppIndex {
         aliases.entries.firstOrNull { (k, v) -> q == k || v.any { norm(it) == q } }?.let { (k, _) ->
             apps.firstOrNull { it.norm == k || it.norm.startsWith("$k ") || it.norm.endsWith(" $k") }?.let { return it }
         }
-        apps.filter { it.norm.startsWith(q) || q.startsWith(it.norm) }.minByOrNull { it.norm.length }?.let { return it }
+        if (q.length < 3) return null
+        apps.filter { it.norm.startsWith(q) || (it.norm.length >= 4 && q.startsWith(it.norm)) }.minByOrNull { it.norm.length }?.let { return it }
         return apps.filter { it.norm.contains(q) || it.pkg.contains(q.replace(" ", "")) }.minByOrNull { it.norm.length }
     }
 
-    /** Stardive-style early action: spot an app named in a still-unfinished sentence. */
-    fun mentionedIn(ctx: Context, utterance: String): App? {
-        val u = " ${norm(utterance)} "
-        val apps = all(ctx)
-        aliases.forEach { (k, v) ->
-            if ((listOf(k) + v).any { u.contains(" ${norm(it)} ") }) {
-                apps.firstOrNull { it.norm == k || it.norm.startsWith("$k ") }?.let { return it }
+    /**
+     * v1 opened ANY app whose name appeared anywhere in the sentence ("call the phone shop" opened Phone,
+     * "send my notes" opened Notes). That was a big part of "it does what it likes".
+     * Now an app is opened early only when the command is literally "open X" / "X kholo" / "X ఓపెన్ చేయి"
+     * and X matches an installed app exactly or by alias.
+     */
+    private val openVerbsBefore = listOf("open", "launch", "start", "go to", "show me", "kholo", "khol", "ఓపెన్", "తెరువు", "తెరవండి")
+    private val openVerbsAfter = listOf("open", "kholo", "khol do", "kholiye", "chalao", "खोलो", "खोलें", "चलाओ", "ఓపెన్ చేయి", "ఓపెన్ చెయ్యి", "ఓపెన్ చేయండి", "తెరువు", "తెరవండి", "திற", "ఓపెన్")
+
+    fun explicitOpen(ctx: Context, utterance: String): App? {
+        val u = norm(utterance)
+        if (u.isEmpty()) return null
+        // Only the first clause: "open youtube and play lofi" -> "youtube".
+        val firstClause = u.split(" and ", " then ", " aur ", " మరియు ", " तो ").first().trim()
+        for (v in openVerbsBefore) {
+            val nv = norm(v)
+            if (firstClause.startsWith("$nv ")) {
+                val name = firstClause.removePrefix("$nv ").removePrefix("the ").removeSuffix(" app").trim()
+                findExact(ctx, name)?.let { return it }
             }
         }
-        return apps.filter { it.norm.length >= 4 && u.contains(" ${it.norm} ") }.maxByOrNull { it.norm.length }
+        for (v in openVerbsAfter) {
+            val nv = norm(v)
+            if (firstClause.endsWith(" $nv")) {
+                val name = firstClause.removeSuffix(" $nv").removeSuffix(" app").trim()
+                findExact(ctx, name)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** Exact label or alias match only (no fuzzy guessing). */
+    fun findExact(ctx: Context, name: String): App? {
+        val q = norm(name)
+        if (q.isEmpty()) return null
+        val apps = all(ctx)
+        apps.firstOrNull { it.norm == q }?.let { return it }
+        aliases.entries.firstOrNull { (k, v) -> q == k || v.any { norm(it) == q } }?.let { (k, _) ->
+            apps.firstOrNull { it.norm == k || it.norm.startsWith("$k ") || it.norm.endsWith(" $k") }?.let { return it }
+        }
+        return null
+    }
+
+    /** Closest installed app names, shown to the AI when it asks to open an app that isn't there. */
+    fun suggestions(ctx: Context, name: String, max: Int = 6): List<String> {
+        val q = norm(name)
+        val apps = all(ctx)
+        val words = q.split(' ').filter { it.length >= 3 }
+        return apps.map { a ->
+            val score = when {
+                a.norm.contains(q) || q.contains(a.norm) -> 3
+                words.any { a.norm.contains(it) } -> 2
+                a.norm.firstOrNull() == q.firstOrNull() -> 1
+                else -> 0
+            }
+            a to score
+        }.filter { it.second > 0 }.sortedByDescending { it.second }.take(max).map { it.first.label }
     }
 
     fun labelFor(ctx: Context, pkg: String): String = try {

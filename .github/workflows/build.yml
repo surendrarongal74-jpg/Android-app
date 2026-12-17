@@ -33,5 +33,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: FreeFall build ${{ github.run_number }}
+          name: FreeFall 2.0 (build ${{ github.run_number }})
+          body: |
+            FreeFall 2.0: understands the command first, one AI model per task, loop guards, never taps its own screen, and a redesigned app.
+            Install FreeFall.apk below (allow Install unknown apps).
           files: FreeFall.apk
