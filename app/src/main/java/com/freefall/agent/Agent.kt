@@ -301,6 +301,7 @@ Rules:
         return stuck(plan, "it used all $maxSteps steps")
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun stuck(plan: Plan, why: String): String {
         val msg = "I stopped because $why. Last screen: ${service.reader.read().app.ifEmpty { "unknown" }}. Try saying it with the app name, e.g. “open WhatsApp and…”."
         log += "stopped: $why"
